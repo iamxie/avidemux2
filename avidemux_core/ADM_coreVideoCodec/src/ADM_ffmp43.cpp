@@ -399,11 +399,17 @@ decoderFF::decoderFF (uint32_t w, uint32_t h,uint32_t fcc, uint32_t extraDataLen
   _gmc = 0;
   _context = NULL;
   _codec = NULL;
-  _frame = NULL;
+  _packet = NULL;
+  _extraDataCopy = NULL;
+  _extraDataLen = 0;
   _refCopy = 0;
   _usingMT = 0;
   _bpp = bpp;
   _fcc = fcc;
+
+    hwDecoder = NULL;
+    _blacklistHwDecoder = false;
+    doviProfile5Warned = false;
 
   _frame=av_frame_alloc();
   if(!_frame)
@@ -414,18 +420,16 @@ decoderFF::decoderFF (uint32_t w, uint32_t h,uint32_t fcc, uint32_t extraDataLen
       return;
 
   printf ("[lavc] Build: %d\n", LIBAVCODEC_BUILD);
-  _extraDataCopy=NULL;
-  
-  if(extraDataLen)
+
+    if (extraDataLen && extraDataLen <= INT_MAX)
     {
-            _extraDataLen=(int)extraDataLen;
-            _extraDataCopy = (uint8_t *)av_malloc(extraDataLen + AV_INPUT_BUFFER_PADDING_SIZE);
-            memset(_extraDataCopy,0,extraDataLen+AV_INPUT_BUFFER_PADDING_SIZE);
-            memcpy(_extraDataCopy,extraData,extraDataLen);
+        _extraDataCopy = (uint8_t *)av_malloc(extraDataLen);
+        if (_extraDataCopy)
+        {
+            memcpy(_extraDataCopy, extraData, extraDataLen);
+            _extraDataLen = extraDataLen;
+        }
     }
-   hwDecoder=NULL;
-    _blacklistHwDecoder = false;
-    doviProfile5Warned = false;
 }
 
 //_____________________________________________________
@@ -442,15 +446,37 @@ decoderFF::~decoderFF ()
   av_frame_free(&_frame);
   av_packet_free(&_packet);
 
-  _extraDataCopy=NULL; // freed by avcodec_free_context()
+  av_freep(&_extraDataCopy);
   delete hwDecoder;
   hwDecoder=NULL;
 }
+/**
+ * \fn attachExtraData
+ * \brief avcodec_free_context() frees the extradata, so every context gets its own copy:
+ *        the context may be freed and recreated (e.g. when a hw decoder fails and we fall back to sw).
+ */
+void decoderFF::attachExtraData(void)
+{
+    if (!_extraDataCopy || !_context)
+        return;
+    _context->extradata = (uint8_t *)av_mallocz(_extraDataLen + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!_context->extradata)
+    {
+        _context->extradata_size = 0;
+        return;
+    }
+    memcpy(_context->extradata, _extraDataCopy, _extraDataLen);
+    _context->extradata_size = _extraDataLen;
+}
+
 /**
  * \fn lavSetupPrepare
  */
 bool decoderFF::lavSetupPrepare(AVCodecID cid)
 {
+    if (!_packet || !_frame)
+        return false;
+
     _codec = avcodec_find_decoder(cid);
     if (!_codec)
     {
@@ -478,11 +504,7 @@ bool decoderFF::lavSetupPrepare(AVCodecID cid)
         _context->bits_per_coded_sample = _bpp;
     if (_setFcc)
         _context->codec_tag = _fcc;
-    if (_extraDataCopy)
-    {
-        _context->extradata = _extraDataCopy;
-        _context->extradata_size = _extraDataLen;
-    }
+    attachExtraData();
     if (_usingMT)
         _context->thread_count = _threads;
 
